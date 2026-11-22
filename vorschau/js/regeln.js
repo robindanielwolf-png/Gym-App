@@ -252,3 +252,100 @@ export function pruefeTrainingsplan(roh, vorlagen = VORLAGEN) {
   }
   return { vorlage, stand: ergebnis };
 }
+
+// ---------- Gesamtfortschritt (0.7.0, Backlog #40) ----------
+// Regeln: Agenten/Trainingsexperte/Ausgang/Gesamtfortschritt.md. Nur Gewichtsübungen (kein Körpergewicht,
+// keine Zeit, kein Cardio), nur Arbeitssätze mit Gewicht > 0 und ≥ 1 Wdh., nur beendete Trainings mit
+// ihrem Beginn als Datum. Die Obergrenze 10 Wdh. gilt nur hier, nicht im 1RM-Rekord (einerMax).
+
+export const GF_ZEITRAEUME = ['monat', 'drei', 'gesamt'];
+export const GF_MINDESTENS = 5;
+const GF_AUSREISSER = 50;
+const GF_OBERGRENZE_WDH = 10;
+const GF_TOLERANZ = 1e-9;
+
+/** Satzwert: bei 1 Wdh. das Gewicht selbst, sonst Gewicht × (1 + min(Wdh.; 10) ÷ 30). */
+export function gfSatzwert(satz) {
+  if (satz.wdh === 1) return satz.gewicht;
+  return satz.gewicht * (1 + Math.min(satz.wdh, GF_OBERGRENZE_WDH) / 30);
+}
+
+/** Gewichtsübung = Modus „Gewicht“: kein Cardio, kein Körpergewicht (Gerät KG mit Modus Zusatz/Nur Wdh./Zeit). */
+const gfGewichtsUebung = (u) => u.typ !== 'cardio' && u.geraet !== 'kg';
+const gfZaehlt = (s) => !s.aufwaermen && typeof s.gewicht === 'number' && s.gewicht > 0
+  && typeof s.wdh === 'number' && s.wdh >= 1;
+
+/** Kaufmännisch auf ganze Zahl, 0,5 weg von 0. Null ohne Vorzeichen. */
+const gfRunden = (x) => {
+  const r = Math.floor(Math.abs(x) + 0.5 + GF_TOLERANZ);
+  if (r === 0) return 0;
+  return x < 0 ? -r : r;
+};
+
+const gfMedian = (liste) => {
+  const s = [...liste].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+
+/**
+ * Gesamtfortschritt für einen Zeitraum ('monat' | 'drei' | 'gesamt'). Reine Funktion ohne Datenbank:
+ * `daten` wie db.leseDaten(), `jetzt` ein Datum (Tag 0 = heute, lokale Kalenderzeit).
+ * Liefert { zeitraum, wert, n, grund, uebungen }:
+ * - wert: ganze Prozent (kaufmännisch) oder null
+ * - n: Zahl der gewerteten Übungen nach dem Ausreißer-Filter
+ * - grund: 'ok' | 'wenigDaten' (n < 5) | 'spanne' (Gesamt: Datenspanne unter 60 Tage)
+ * - uebungen: je Übung mit Fenstern { id, c (in %, ungerundet), zaehlt (|c| ≤ 50 %) }
+ */
+export function gesamtfortschritt(daten, zeitraum, jetzt = new Date()) {
+  const heute = tagNummer(jetzt);
+  const uebungNach = new Map((daten.uebungen || []).map((u) => [u.id, u]));
+  const beendet = new Map((daten.trainings || []).filter((t) => t.endedAt && t.startedAt).map((t) => [t.id, t]));
+  const saetze = [];
+  for (const s of daten.saetze || []) {
+    const t = beendet.get(s.trainingId);
+    const u = uebungNach.get(s.uebungId);
+    if (!t || !u || !gfGewichtsUebung(u) || !gfZaehlt(s)) continue;
+    saetze.push({ uebungId: s.uebungId, tag: tagNummer(t.startedAt), wert: gfSatzwert(s) });
+  }
+
+  let jetztFenster;
+  let davorFenster;
+  if (zeitraum === 'gesamt') {
+    // Erster Monat = 30 Tage ab dem ersten zählenden Training; letzter Monat = Tag −29 bis 0.
+    // Die Datenspanne (E bis heute, inklusive) muss mindestens 60 Tage sein.
+    const erster = saetze.length ? Math.min(...saetze.map((z) => z.tag)) : null;
+    if (erster === null || heute - erster + 1 < 60) {
+      return { zeitraum, wert: null, n: 0, grund: 'spanne', uebungen: [] };
+    }
+    jetztFenster = [heute - 29, heute];
+    davorFenster = [erster, erster + 29];
+  } else {
+    const tage = zeitraum === 'drei' ? 90 : 30;
+    jetztFenster = [heute - tage + 1, heute];
+    davorFenster = [heute - 2 * tage + 1, heute - tage];
+  }
+
+  const bestwerte = ([von, bis]) => {
+    const m = new Map();
+    for (const z of saetze) {
+      if (z.tag < von || z.tag > bis) continue;
+      m.set(z.uebungId, Math.max(m.get(z.uebungId) ?? -Infinity, z.wert));
+    }
+    return m;
+  };
+  const jetztBest = bestwerte(jetztFenster);
+  const davorBest = bestwerte(davorFenster);
+
+  const uebungen = [];
+  for (const [id, b] of davorBest) {
+    if (!jetztBest.has(id) || !(b > 0)) continue;
+    const c = ((jetztBest.get(id) - b) / b) * 100;
+    uebungen.push({ id, c, zaehlt: Math.abs(c) <= GF_AUSREISSER + GF_TOLERANZ });
+  }
+
+  const gezaehlt = uebungen.filter((u) => u.zaehlt).map((u) => u.c);
+  const n = gezaehlt.length;
+  if (n < GF_MINDESTENS) return { zeitraum, wert: null, n, grund: 'wenigDaten', uebungen };
+  return { zeitraum, wert: gfRunden(gfMedian(gezaehlt)), n, grund: 'ok', uebungen };
+}
