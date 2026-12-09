@@ -1,5 +1,7 @@
-// Muskelfigur vorne/hinten: SVG-Pfade aus react-muscle-highlighter 1.2.0
-// (github.com/soroojshehryar/react-muscle-highlighter), MIT-Lizenz, Copyright (c) soroojshehryar.
+// Muskelfigur vorne/hinten: SVG-Pfade aus react-native-body-highlighter 3.2.0
+// (Copyright (c) 2022 ELABBASSI Hicham) und react-muscle-highlighter 1.2.0
+// (github.com/soroojshehryar/react-muscle-highlighter, Copyright (c) soroojshehryar).
+// Lizenz: MIT, siehe jeweiliges Projekt.
 // Auswahl und Farben: Agent Design (Muskelfigur.md, dunkle Variante, 11.11.2026).
 // Jeder Eintrag in teile: [Kennung, Pfad]. Kennungen ohne Muskel: head, hair, neck, hands, feet, ankles, knees.
 
